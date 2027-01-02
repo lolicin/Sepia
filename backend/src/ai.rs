@@ -1052,7 +1052,9 @@ async fn pool_chat(
         .map_err(|_| format!("AI service returned HTTP {status} with an unreadable body"))?
     {
         if body_bytes.len().saturating_add(chunk.len()) > crate::stream_capture::RESPONSE_LIMIT {
-            return Err(format!("AI service returned HTTP {status} with an oversized body"));
+            return Err(format!(
+                "AI service returned HTTP {status} with an oversized body"
+            ));
         }
         body_bytes.extend_from_slice(&chunk);
     }
