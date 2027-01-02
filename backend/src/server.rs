@@ -1921,15 +1921,11 @@ pub async fn relay(
                             (Some(_), None) => {
                                 crate::relay::read_persistent_json(response, &upstream_bytes).await
                             }
-                            (None, _) => response
-                                .bytes()
-                                .await
-                                .map_err(|_| "invalid upstream JSON")
-                                .and_then(|bytes| {
-                                    upstream_bytes.record(bytes.len() as u64);
-                                    serde_json::from_slice(&bytes)
-                                        .map_err(|_| "invalid upstream JSON")
-                                }),
+                            (None, _) => {
+                                crate::relay::read_bounded_json(response, Some(&upstream_bytes))
+                                    .await
+                                    .map_err(|_| "invalid upstream JSON")
+                            }
                         };
                         let value = match result {
                             Ok(value) => value,

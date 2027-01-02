@@ -243,6 +243,50 @@ pub(crate) async fn poll_persistent_response(
     }
 }
 
+/// Reads a complete non-stream upstream body under the shared 16 MiB cap:
+/// `.json()`/`.text()` would buffer whatever the upstream sends inside the
+/// timeout window, letting concurrent oversized replies exhaust gateway
+/// memory (#376). `upstream_bytes` counts each chunk when the caller tracks
+/// one attempt's traffic (the inference path); None for probe-style reads.
+pub(crate) async fn read_bounded_json(
+    mut response: reqwest::Response,
+    upstream_bytes: Option<&crate::traffic::UpstreamCounter>,
+) -> Result<serde_json::Value, String> {
+    let bytes = read_bounded_body(&mut response, upstream_bytes).await?;
+    serde_json::from_slice(&bytes).map_err(|_| "invalid upstream JSON".to_string())
+}
+
+/// Reads a non-stream body as lossy text under the same cap; used for error
+/// detail extraction where a bounded prefix beats an unbounded read (#376).
+pub(crate) async fn read_bounded_text(
+    mut response: reqwest::Response,
+    upstream_bytes: Option<&crate::traffic::UpstreamCounter>,
+) -> Result<String, String> {
+    let bytes = read_bounded_body(&mut response, upstream_bytes).await?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn read_bounded_body(
+    response: &mut reqwest::Response,
+    upstream_bytes: Option<&crate::traffic::UpstreamCounter>,
+) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "upstream response interrupted".to_string())?
+    {
+        if bytes.len().saturating_add(chunk.len()) > crate::stream_capture::RESPONSE_LIMIT {
+            return Err("upstream response exceeds 16 MiB".to_string());
+        }
+        if let Some(counter) = upstream_bytes {
+            counter.record(chunk.len() as u64);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 pub(crate) async fn read_persistent_json(
     mut response: reqwest::Response,
     upstream_bytes: &crate::traffic::UpstreamCounter,

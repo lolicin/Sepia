@@ -1033,7 +1033,7 @@ async fn pool_chat(
     }))
     .map_err(|_| "AI service connection failed or timed out".to_string())?;
     traffic.record_system(crate::traffic::Direction::ToUpstream, payload.len() as u64);
-    let response = client
+    let mut response = client
         .post(url)
         .bearer_auth(secret)
         .timeout(std::time::Duration::from_secs(timeout_seconds as u64))
@@ -1043,10 +1043,19 @@ async fn pool_chat(
         .await
         .map_err(|_| "AI service connection failed or timed out".to_string())?;
     let status = response.status();
-    let body_bytes = response
-        .bytes()
+    // Bound the read: `.bytes()` would buffer whatever the AI service sends
+    // inside the timeout window (#376); the gateway only ever needs the JSON.
+    let mut body_bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|_| format!("AI service returned HTTP {status} with an unreadable body"))?;
+        .map_err(|_| format!("AI service returned HTTP {status} with an unreadable body"))?
+    {
+        if body_bytes.len().saturating_add(chunk.len()) > crate::stream_capture::RESPONSE_LIMIT {
+            return Err(format!("AI service returned HTTP {status} with an oversized body"));
+        }
+        body_bytes.extend_from_slice(&chunk);
+    }
     traffic.record_system(
         crate::traffic::Direction::FromUpstream,
         body_bytes.len() as u64,

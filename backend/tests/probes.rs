@@ -1277,3 +1277,117 @@ async fn fingerprint_challenges_follow_the_reference_request_shape() {
         assert_ne!(sent.1.get("stream").and_then(Value::as_bool), Some(true));
     }
 }
+
+#[tokio::test]
+async fn oversized_probe_reply_fails_the_candidate_instead_of_buffering() {
+    // An upstream that streams an unbounded body inside the timeout window
+    // must hit the 16 MiB read cap, not exhaust gateway memory (#376).
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+                let mut stream = BufReader::new(socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(stream.read_line(&mut headers).await.unwrap(), 0);
+                }
+                let length = headers
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .map(|(_, value)| value.trim().parse::<usize>().unwrap())
+                    .unwrap_or(0);
+                stream.read_exact(&mut vec![0; length]).await.unwrap();
+                // Chunked JSON that never ends inside the probe timeout.
+                stream
+                    .get_mut()
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n")
+                    .await
+                    .unwrap();
+                let big = vec![0u8; 1024 * 1024];
+                let mut written = 0u64;
+                loop {
+                    if stream
+                        .get_mut()
+                        .write_all(
+                            b"100000
+",
+                        )
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    if stream.get_mut().write_all(&big).await.is_err() {
+                        break;
+                    }
+                    if stream
+                        .get_mut()
+                        .write_all(
+                            b"
+",
+                        )
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::connect(&directory.path().join("oversized-probe.db"))
+        .await
+        .unwrap();
+    let keys = KeyStore::testing();
+    let provider = store
+        .create_provider(
+            NewProvider {
+                name: "flood".into(),
+                protocol: ProviderProtocol::OpenAI,
+                endpoint: format!("http://{upstream}"),
+                models: vec!["gpt-a".into()],
+                plugin_id: None,
+                mode: "single".into(),
+                rewrite: Default::default(),
+            },
+            "flood-key",
+            &[],
+            &keys,
+        )
+        .await
+        .unwrap();
+    let route = store
+        .create_route(NewRoute {
+            slug: "flood-route".into(),
+            name: "flood-route".into(),
+            description: String::new(),
+            patterns: vec!["gpt-a".into()],
+            provider_id: provider.id,
+            model: "gpt-a".into(),
+            is_default: false,
+            list_members: true,
+            candidates: vec![(provider.id, "gpt-a".into())],
+            rewrite: Default::default(),
+        })
+        .await
+        .unwrap();
+    let address = serve(app(AppState::for_testing(store.clone()).await)).await;
+    let (client, cookie) = admin(address, &store).await;
+    let response = client
+        .post(format!("http://{address}/api/v1/routes/{}/test", route.id))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    let result = &body["candidates"][0]["result"];
+    assert_eq!(result["ok"], false);
+    let error = result["error"].as_str().unwrap();
+    assert!(error.contains("invalid upstream JSON"), "{error}");
+}

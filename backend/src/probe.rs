@@ -448,7 +448,10 @@ async fn probe_model_for_prompt(
         let latency_ms = started.elapsed().as_millis() as i64;
         let status = response.status();
         if !status.is_success() {
-            let detail = upstream_detail(&response.text().await.unwrap_or_default());
+            let detail = crate::relay::read_bounded_text(response, None)
+                .await
+                .unwrap_or_default();
+            let detail = upstream_detail(&detail);
             outcome = Some(ProbeOutcome {
                 ok: false,
                 latency_ms,
@@ -467,7 +470,7 @@ async fn probe_model_for_prompt(
             // proxy health; provider_fetch records only its actual host sends.
             break 'legs;
         }
-        let value = match response.json::<serde_json::Value>().await {
+        let value = match crate::relay::read_bounded_json(response, None).await {
             Ok(value) => value,
             Err(_) => {
                 outcome = Some(failure(
@@ -598,7 +601,9 @@ async fn probe_model_with_prompt(
         let latency_ms = started.elapsed().as_millis() as i64;
         let status = response.status();
         if !status.is_success() {
-            let detail = response.text().await.unwrap_or_default();
+            let detail = crate::relay::read_bounded_text(response, None)
+                .await
+                .unwrap_or_default();
             let detail = upstream_detail(&detail);
             let message = if detail.trim().is_empty() {
                 format!("upstream HTTP {status} ({endpoint})")
@@ -626,7 +631,7 @@ async fn probe_model_with_prompt(
             }
             return last.unwrap();
         }
-        let value = match response.json::<serde_json::Value>().await {
+        let value = match crate::relay::read_bounded_json(response, None).await {
             Ok(value) => value,
             Err(_) => {
                 last = Some(failure(
