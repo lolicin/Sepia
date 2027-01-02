@@ -1091,7 +1091,9 @@ async fn acquire_temporary_lock(
     let acquired = match kind {
         DatabaseKind::Sqlite => return Ok(()),
         DatabaseKind::Postgres => {
-            sqlx::query_scalar::<_, i64>("SELECT (pg_try_advisory_lock(7365704261))::int")
+            // Same database-scoped key as the instance lock in database.rs:
+            // advisory locks span the whole cluster (#385).
+            sqlx::query_scalar::<_, i64>("SELECT (pg_try_advisory_lock((SELECT (oid::bigint << 32) | 7365704261 FROM pg_database WHERE datname = current_database())))::int")
                 .fetch_one(&mut *connection)
                 .await
                 .map_err(|error| sanitize_error(&error.to_string()))?
@@ -1120,7 +1122,7 @@ async fn release_temporary_lock(
     let released = match kind {
         DatabaseKind::Sqlite => return Ok(()),
         DatabaseKind::Postgres => {
-            sqlx::query_scalar::<_, i64>("SELECT (pg_advisory_unlock(7365704261))::int")
+            sqlx::query_scalar::<_, i64>("SELECT (pg_advisory_unlock((SELECT (oid::bigint << 32) | 7365704261 FROM pg_database WHERE datname = current_database())))::int")
                 .fetch_one(&mut *connection)
                 .await
                 .map_err(|error| sanitize_error(&error.to_string()))?

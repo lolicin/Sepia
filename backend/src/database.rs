@@ -84,7 +84,12 @@ impl DatabasePool {
         connection.close_on_drop();
         let acquired = match self.kind {
             DatabaseKind::Postgres => {
-                sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock(7365704261)")
+                // PostgreSQL advisory locks are cluster-wide, not
+                // database-scoped: mix the current database's oid into the
+                // key so gateways on different databases of one cluster never
+                // block each other (#385). The MySQL branch hashes DATABASE()
+                // into its lock name for the same reason.
+                sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock((SELECT (oid::bigint << 32) | 7365704261 FROM pg_database WHERE datname = current_database()))")
                     .fetch_one(&mut *connection)
                     .await
                     .map_err(|error| error.to_string())?

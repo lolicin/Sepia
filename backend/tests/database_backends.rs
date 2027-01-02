@@ -276,6 +276,42 @@ async fn postgres_backend_contract_when_test_server_configured() {
 }
 
 #[tokio::test]
+async fn postgres_instance_locks_of_different_databases_do_not_block_each_other() {
+    // Advisory locks are cluster-wide, not database-scoped: with the fixed
+    // key a gateway on db_a used to block another on db_b of the same
+    // cluster (#385). The key now mixes in the current database's oid.
+    let Some(base_url) = configured_test_server(POSTGRES_URL, DatabaseKind::Postgres) else {
+        return;
+    };
+    let first = IsolatedDatabase::create(DatabaseKind::Postgres, &base_url)
+        .await
+        .unwrap();
+    let second = IsolatedDatabase::create(DatabaseKind::Postgres, &base_url)
+        .await
+        .unwrap();
+    let store_a = sepia_gateway::store::Store::connect_url(&first.url())
+        .await
+        .unwrap();
+    let _guard_a = store_a.acquire_instance_lock().await.unwrap();
+    // Different database on the same cluster: must NOT report "another
+    // gateway is already using this database".
+    let store_b = sepia_gateway::store::Store::connect_url(&second.url())
+        .await
+        .unwrap();
+    let guard_b = store_b.acquire_instance_lock().await.unwrap();
+    assert!(guard_b.is_some(), "db_b must acquire its own lock");
+    // The same database still refuses a second instance.
+    assert!(
+        store_a.acquire_instance_lock().await.is_err(),
+        "a second gateway must not own the same database"
+    );
+    drop(guard_b);
+    second.teardown().await;
+    drop(_guard_a);
+    first.teardown().await;
+}
+
+#[tokio::test]
 async fn postgres_mcp_audit_key_cleanup() {
     let Some(base_url) = configured_test_server(POSTGRES_URL, DatabaseKind::Postgres) else {
         return;
