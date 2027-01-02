@@ -1308,7 +1308,6 @@ async fn oversized_probe_reply_fails_the_candidate_instead_of_buffering() {
                     .await
                     .unwrap();
                 let big = vec![0u8; 1024 * 1024];
-                let mut written = 0u64;
                 loop {
                     if stream
                         .get_mut()
